@@ -5,6 +5,10 @@ edition = "2021"
 license = "Apache-2.0"
 description = "Identra's edge-gated context bus: peers, context, and messages between agent nodes."
 
+[[bin]]
+name = "identra"
+path = "src/main.rs"
+
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "tokio", "http1"] }
 identra-core = { path = "../identra-core" }
