@@ -16,7 +16,11 @@ type State =
 // summary line and then bullets, so the first non-empty line is the sentence a person would have
 // written to answer "what is this one".
 function firstLine(body: string): string {
-  const line = body.split("\n").find((l) => l.trim() !== "")?.trim() ?? "";
+  const line =
+    body
+      .split("\n")
+      .find((l) => l.trim() !== "")
+      ?.trim() ?? "";
   return line.length > 90 ? `${line.slice(0, 89)}…` : line;
 }
 

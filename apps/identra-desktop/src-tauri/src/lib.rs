@@ -24,6 +24,10 @@ struct AppState {
     project_dir: Arc<Mutex<PathBuf>>,
     bus: Arc<Bus>,
     mcp_port: u16,
+    /// Reading the open workspace's past sessions. One at a time: opening a second workspace stops
+    /// the first, because two readers would be spending the user's agent quota twice over on a
+    /// project they are no longer looking at.
+    reading: Mutex<Option<identra_mcp::reader::Reader>>,
 }
 
 impl AppState {
@@ -45,7 +49,25 @@ impl AppState {
         identra_mcp::config::write_opencode_config(&path, self.mcp_port)
             .map_err(|e| e.to_string())?;
         identra_mcp::config::write_guides(&path).map_err(|e| e.to_string())?;
-        *self.project_dir.lock().unwrap() = path;
+        *self.project_dir.lock().unwrap() = path.clone();
+
+        // Start reading this workspace's past sessions into its memory.
+        //
+        // The app has to do this for itself. The CLI does it when an agent spawns it, but somebody
+        // who installed the application and never pasted anything into a terminal would otherwise
+        // open a project with a year of history in it and be told its memory is empty — which is
+        // both wrong and the exact symptom of the extractor being broken, so it is not a state
+        // worth having.
+        //
+        // The previous workspace's reader is told to stop but not waited for: switching workspaces
+        // happens with a person watching, and blocking the window while a background extraction
+        // finishes would be a worse bug than the tidy-up it performs. Its slice is checkpointed
+        // either way, so nothing is read twice and nothing is lost.
+        let mut reading = self.reading.lock().unwrap();
+        if let Some(previous) = reading.take() {
+            previous.stop();
+        }
+        *reading = Some(identra_mcp::reader::Reader::start(path));
         Ok(())
     }
 }
@@ -914,6 +936,10 @@ pub fn run() {
                 project_dir,
                 bus,
                 mcp_port,
+                // None until a workspace is opened. Startup does not read anything: the app may
+                // launch with no workspace at all, and the first `activate` is what says which
+                // project's history is the one worth spending a model call on.
+                reading: Mutex::new(None),
             });
             Ok(())
         })

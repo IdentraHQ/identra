@@ -51,7 +51,9 @@ test("the brief rides in front of the first instruction and never again", () => 
 
   // Every later instruction goes through as the user typed it. Resending the brief would spend the
   // agent's context restating something it was told at the start of the session.
-  expect(composeDispatch("BRIEF", "now the tests", false)).toBe("now the tests");
+  expect(composeDispatch("BRIEF", "now the tests", false)).toBe(
+    "now the tests",
+  );
 
   // No carriage return anywhere in what gets written, and that is the fix rather than an omission.
   // Body and return in a single write is what an agent CLI reads as a paste, and a return inside a

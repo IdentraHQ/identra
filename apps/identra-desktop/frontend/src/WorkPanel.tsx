@@ -14,6 +14,7 @@ import {
   type Task,
 } from "./api";
 import { useEscape } from "./useEscape";
+import MemoryGraph from "./MemoryGraph";
 import { ago } from "./ago";
 
 // What the agents are coordinating on, for the person watching them.
@@ -28,6 +29,28 @@ import { ago } from "./ago";
 const POLL_MS = 2000;
 
 type Tab = "tasks" | "memory";
+
+// Where a fact came from, in words a person can act on.
+//
+// Three cases now, and they were one before facts started arriving from past sessions. A fact an
+// agent wrote deliberately names the tab that wrote it. A fact read out of a transcript carries
+// `<cli>/<session uuid>`, and the uuid is not something anyone can look up — saying "an earlier
+// session" about it would be true and useless, because it hides the part that is actually
+// interesting: this is something the project already knew before Identra was installed. A tab that
+// has since been closed keeps the honest fallback.
+function source(runId: string, nodes: CanvasNode[]): string {
+  const slash = runId.indexOf("/");
+  if (slash > 0) return `read from a past ${runId.slice(0, slash)} session`;
+  return nodes.find((n) => n.id === runId)?.title ?? "an earlier session";
+}
+
+// What "the whole store" means when asking the engine for it.
+//
+// A number rather than no limit at all, because the command takes one and something has to be
+// said. Far past any personal project's fact count — this repo's own year of history distils to
+// low hundreds — so in practice it is every fact, and if a store ever exceeds it the caption
+// undercounts rather than the diagram silently lying about being complete.
+const GRAPH_LIMIT = 5000;
 
 export default function WorkPanel({
   onClose,
@@ -52,6 +75,9 @@ export default function WorkPanel({
   // because it is a fact about the list and not about the memory: the same row is a restatement or
   // not depending on what else is in view, and the store has no business carrying that.
   const [restated, setRestated] = useState<Set<number>>(new Set());
+  // Every fact, for the shape drawn above the list. Held apart from `memories` because they answer
+  // different questions and are allowed to be different sizes.
+  const [wholeStore, setWholeStore] = useState<Memory[]>([]);
   // Stale fact id to the id of the fact that revised it. A map rather than a set, because this mark
   // has to name what replaced it: "out of date" on its own leaves the reader looking for a fact
   // they cannot identify in a list of fifty.
@@ -85,7 +111,7 @@ export default function WorkPanel({
 
   const refresh = useCallback(async () => {
     try {
-      const [t, m, s, restated, superseded] = await Promise.all([
+      const [t, m, s, restated, superseded, whole] = await Promise.all([
         boardList(),
         memoryList(50),
         // Its own catch, and deliberately not part of the failure above: not knowing what the
@@ -99,9 +125,15 @@ export default function WorkPanel({
         // Same limit and the same reasoning again: an unmarked row is a smaller loss than a panel
         // that will not draw.
         memorySuperseded(50).catch(() => [] as [number, number][]),
+        // The whole store, for the shape above the list — separately from the fifty the list
+        // browses. A diagram has no scrollbar to admit a cap with, so one drawn from a capped
+        // slice would quietly claim to be the whole picture. Its own catch: the list is the thing
+        // people open this panel for, and it must draw even when this does not.
+        memoryList(GRAPH_LIMIT).catch(() => [] as Memory[]),
       ]);
       setTasks(t);
       setMemories(m);
+      setWholeStore(whole);
       setModel(s);
       setRestated(new Set(restated));
       setRevised(new Map(superseded));
@@ -293,6 +325,12 @@ export default function WorkPanel({
               </button>
             </p>
           )}
+          {/* Only when browsing. Search ranks by relevance, so "what did we used to think" has no
+              meaning against a result set and the diagram would be answering a question nobody
+              asked. */}
+          {query.trim() === "" && (
+            <MemoryGraph facts={wholeStore} revised={revised} />
+          )}
           <input
             className="identra-panel__search"
             type="search"
@@ -375,10 +413,7 @@ export default function WorkPanel({
                             a person can look up, and pretending otherwise sends them hunting. The
                             raw value stays on hover, because it is what you would need if you were
                             actually debugging. */}
-                        <span title={m.run_id}>
-                          {nodes.find((n) => n.id === m.run_id)?.title ??
-                            "an earlier session"}
-                        </span>
+                        <span title={m.run_id}>{source(m.run_id, nodes)}</span>
                       </>
                     )}
                     <button

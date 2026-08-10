@@ -21,7 +21,11 @@ import type { AgentInfo } from "./api";
 //
 // A page rather than a shell command, deliberately: an install line drifts by OS, by version and
 // by package manager, and a wrong one on the first screen is worse than no line at all.
-const LEAD = { id: "claude", name: "Claude Code", where: "claude.com/claude-code" };
+const LEAD = {
+  id: "claude",
+  name: "Claude Code",
+  where: "claude.com/claude-code",
+};
 const FRONTED = ["claude", "codex", "gemini", "opencode"];
 
 type Props = {

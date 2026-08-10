@@ -67,7 +67,9 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
                 // On change rather than on blur, so it saves as you type and there is no
                 // half-typed name lost to closing the panel. `apply` already rolls back and says
                 // why if a write fails.
-                onChange={(e) => void apply({ ...settings, name: e.target.value })}
+                onChange={(e) =>
+                  void apply({ ...settings, name: e.target.value })
+                }
               />
             </label>
             <label className="identra-settings__row">
