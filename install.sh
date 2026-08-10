@@ -1,7 +1,13 @@
 #!/bin/sh
 # Install Identra.
 #
-#   curl -fsSL https://identra.dev/install.sh | sh
+#   curl -fsSL https://identra.dev/install.sh | sh          # the app
+#   curl -fsSL https://identra.dev/install.sh | sh -s cli    # just the memory, for the CLI you use
+#
+# Two things, because there are two ways in and only one of them asks you to adopt an application.
+# The app is the whole product. The CLI is one binary and one pasted line, after which every agent
+# session in a project opens already knowing what that project decided — which is the part somebody
+# will actually try on a Tuesday afternoon.
 #
 # The site serves a copy of this exact file. That copy needs no maintenance per release, which is
 # the point of resolving the version at runtime rather than baking one in: a new release is picked
@@ -22,6 +28,10 @@ VERSION="${IDENTRA_VERSION:-}"
 
 BIN_DIR="${IDENTRA_BIN_DIR:-$HOME/.local/bin}"
 APP_DIR="${IDENTRA_APP_DIR:-$HOME/.local/share/identra/app}"
+
+# `sh install.sh cli` installs the memory binary on its own. Anything else is the app, so the
+# no-argument behaviour is exactly what it was before this existed.
+MODE="${1:-app}"
 
 say() { printf '  %s\n' "$*"; }
 die() { printf '\nidentra: %s\n' "$*" >&2; exit 1; }
@@ -70,6 +80,18 @@ case "$os" in
   *) die "unsupported OS: $os (Linux and macOS only)" ;;
 esac
 
+# The CLI is one binary named for its rust target, not a system package, so it replaces both the
+# kind and the asset pattern the platform detection above chose. The platform checks themselves
+# still apply: there is no arm64 Linux build of anything here yet, and saying so early is kinder
+# than a 404 three steps later.
+if [ "$MODE" = "cli" ]; then
+  kind=cli
+  case "$os" in
+    Linux) asset='identra-x86_64-unknown-linux-gnu$' ;;
+    Darwin) asset='identra-aarch64-apple-darwin$' ;;
+  esac
+fi
+
 need curl
 
 # --- which release ----------------------------------------------------------------------------
@@ -111,6 +133,30 @@ say "downloading $(basename "$file")"
 curl -fL --progress-bar "$url" -o "$file" || die "download failed"
 
 # --- install ------------------------------------------------------------------------------------
+
+if [ "$kind" = "cli" ]; then
+  mkdir -p "$BIN_DIR"
+  # Written to a temporary name in the destination directory and then moved, so an interrupted
+  # download never leaves a half-written binary sitting where the agent CLI is about to run it.
+  # Same directory rather than /tmp, because a move across filesystems is a copy and stops being
+  # atomic exactly when it matters.
+  staged="$BIN_DIR/.identra.new"
+  mv "$file" "$staged" || die "could not write to $BIN_DIR"
+  chmod +x "$staged" || die "could not make $staged executable"
+  mv "$staged" "$BIN_DIR/identra" || die "could not install to $BIN_DIR"
+  say "installed $BIN_DIR/identra"
+
+  # The line, printed with the real path rather than the bare name, because $BIN_DIR is very often
+  # not on PATH yet and an instruction that only works after an unmentioned step does not work.
+  printf '\nRegister it with your agent CLI, from inside a project:\n\n'
+  printf '  claude mcp add identra -- %s/identra serve\n\n' "$BIN_DIR"
+  printf 'Then start an agent there and ask it what it knows. To check on it: %s/identra doctor\n' "$BIN_DIR"
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) printf '\n(%s is not on your PATH. Add it there to run identra by name.)\n' "$BIN_DIR" ;;
+  esac
+  exit 0
+fi
 
 if [ "$kind" = "deb" ]; then
   # apt-get rather than dpkg -i. A .deb declares the system libraries it links against (webkit2gtk
@@ -162,7 +208,11 @@ rm -rf "$APP_DIR"
 mkdir -p "$(dirname "$APP_DIR")" "$BIN_DIR"
 mv "$tmp/squashfs-root" "$APP_DIR"
 
-ln -sf "$APP_DIR/AppRun" "$BIN_DIR/identra"
+# `identra-desktop`, not `identra`. The CLI installs a real binary under that name and the two
+# are different programs — one is a window, one is what an agent CLI spawns down a pipe. This also
+# makes the AppImage path agree with the deb and rpm paths above, which have always said
+# `identra-desktop`, and which it silently contradicted.
+ln -sf "$APP_DIR/AppRun" "$BIN_DIR/identra-desktop"
 
 # A desktop entry, so Identra is in the launcher and not only on the PATH. Written here rather than
 # copied out of the bundle: the bundled one has a relative Exec that only resolves inside a mounted
@@ -174,8 +224,8 @@ cat > "$apps/identra.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Identra
-Comment=A canvas for your coding agents
-Exec=$BIN_DIR/identra %U
+Comment=Memory that makes your coding agents compound
+Exec=$BIN_DIR/identra-desktop %U
 Icon=${icon:-identra}
 Categories=Development;
 Terminal=false
@@ -185,6 +235,6 @@ update-desktop-database "$apps" >/dev/null 2>&1 || true
 say "installed to $APP_DIR"
 
 case ":$PATH:" in
-  *":$BIN_DIR:"*) printf '\nRun it: identra\n' ;;
-  *) printf '\nRun it: %s/identra\n(%s is not on your PATH; add it there to run Identra by name.)\n' "$BIN_DIR" "$BIN_DIR" ;;
+  *":$BIN_DIR:"*) printf '\nRun it: identra-desktop\n' ;;
+  *) printf '\nRun it: %s/identra-desktop\n(%s is not on your PATH; add it there to run Identra by name.)\n' "$BIN_DIR" "$BIN_DIR" ;;
 esac

@@ -13,7 +13,8 @@ in its opening handshake, without calling a tool to ask.
 [![Stack](https://img.shields.io/badge/stack-Rust%20%2B%20Tauri%20%2B%20React-24C8DB.svg)](#how-it-works)
 [![Status](https://img.shields.io/badge/status-early-orange.svg)](#status)
 
-[Download and run](#download-and-run) &nbsp;·&nbsp;
+[Start with one line](#start-with-one-line) &nbsp;·&nbsp;
+[Download the app](#download-and-run-the-app) &nbsp;·&nbsp;
 [Why](#why-i-built-this) &nbsp;·&nbsp;
 [What it does](#what-it-does) &nbsp;·&nbsp;
 [Requirements](#requirements) &nbsp;·&nbsp;
@@ -27,7 +28,33 @@ Rust engine, Tauri shell, React front end. Apache-2.0.
 
 ---
 
-## Download and run
+## Start with one line
+
+You do not have to adopt an app to get the memory. One binary, one line pasted into a project,
+and every agent session there opens already holding what that project decided.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/identra-dev/identra/main/install.sh | sh -s cli
+claude mcp add identra -- ~/.local/bin/identra serve
+```
+
+Then start an agent in that project. The first connect is instant and honest: it tells the agent
+how many of your past sessions Identra has read so far and how many are left, which on a project
+with history is "none yet, and two hundred to go". Reading starts immediately and runs in the
+background while you work, so by your next session there are real facts in the handshake and the
+answer to "what do you already know here" is about your project.
+
+Reading the whole backlog takes a while — one session costs about half a minute of your own
+agent's time, and Identra reads a bounded slice per session rather than running a daemon or
+spending your quota while you are not looking.
+
+`identra doctor` says how much it has read, what is holding it up if anything, and — the part
+you cannot check yourself — which of your installed CLIs actually shows its model what a server
+sends at connect. Not all of them do.
+
+`claude mcp remove identra` and deleting `.identra/` undoes all of it. Nothing else is touched.
+
+## Download and run the app
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/identra-dev/identra/main/install.sh | sh
@@ -118,9 +145,12 @@ so nobody starts from zero.
   column, and agents can open a file themselves to show you what they made.
 - The workspace saves itself. Close the app, open it next week, your agents, your connections
   and each agent's own conversation come back where you left them.
-- A memory layer watches your sessions and pulls out the durable facts: decisions, rejected
-  directions, conventions. When you open a fresh agent in a project Identra already knows, it
-  shows what it remembers before the agent's first prompt.
+- A memory layer reads the sessions you have already had in a project and pulls out the durable
+  facts: decisions, rejected directions, conventions. It uses your own agent CLI to do the
+  reading, so nothing is downloaded, nothing is sent anywhere it had not already been, and the
+  extraction is as good as the model you already pay for. When you open a fresh agent in a
+  project Identra knows, those facts arrive in its opening handshake, before its first prompt.
+  You can read them yourself in `.identra/MEMORY.md`.
 - Everything runs on your machine. Your agent API keys stay in your own CLI config. Identra
   never stores them and never phones home. Installed builds update themselves from Releases,
   and installing an update is always your click, never automatic.
@@ -207,11 +237,15 @@ streams back with a sequence number so a pane can reattach after a reload withou
 duplicating a line. What each workspace holds — its agents and the connections between them —
 saves to `.identra/canvas.json` with a debounced atomic write.
 
-Memory is its own crate. After a session it runs one extraction pass, dedupes by content hash,
-embeds locally with fastembed, and stores the result in a single SQLite file with a vector
-index. If you have no model configured, it stores the raw text instead of guessing. Memory
-degrades quietly, it never blocks your work and it never calls out to a server you did not ask
-it to.
+Memory is its own crate. Extraction runs your own agent CLI headless, with no tools and no MCP
+servers, over one session's dialogue at a time; it takes only what you typed and what the agent
+wrote back, never tool output or file contents, because a fact ends up in the opening context of
+every agent that connects afterwards and a cloned repository must not be able to put words
+there. Facts are stamped with the date of the session that taught them, deduped by content hash,
+embedded locally with fastembed, and stored in a single SQLite file. Reading a backlog is
+bounded per session and checkpointed, so it drains as you work rather than needing a daemon.
+Memory degrades quietly, it never blocks your work, and it never calls out to a server you did
+not ask it to.
 
 ## Where your data lives
 
@@ -233,6 +267,7 @@ so here is the whole list rather than a promise that it is tidy.
 |------|-----------|----------------|
 | `.identra/canvas.json` | Which agents are open, which are connected, wallpaper, the seat | No, Identra's |
 | `.identra/memory.db` | What the project has learned, plus `-wal` and `-shm` sidecars while it is open | No, Identra's |
+| `.identra/MEMORY.md` | The same facts as a file you can read, regenerated from the database | No, Identra's |
 | `.identra/bus.db` | The task board and the message queue, same two sidecars | No, Identra's |
 | `.identra/opencode.json` | Bus config, kept out of the project root because opencode is pointed at it by env | No, Identra's |
 | `.identra/revealed` | Marker that the memory panel has introduced itself once | No, Identra's |

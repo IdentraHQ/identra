@@ -150,6 +150,30 @@ jobs:
           # me. Both legs write into the same draft, so it is only complete once Linux and macOS have
           # both landed, and I would rather see that than ship whichever finished first.
           releaseDraft: true
+      # The standalone CLI, which is a different product surface from the app and has to ship
+      # alongside it. The app is something you adopt; the binary is a line you paste into a terminal
+      # you already have open, and someone who is not ready for the first must still be able to do
+      # the second. It is small, has no webkit and no model in it, and is built from the same tree
+      # in the same run so the two can never disagree about the protocol between them.
+      - name: CLI binary
+        run: cargo build --release --bin identra ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      - name: Name the CLI for its platform
+        shell: bash
+        run: |
+          src="${{ matrix.target && format('target/{0}/release/identra', matrix.target) || 'target/release/identra' }}"
+          mkdir -p dist
+          # The name the installer looks for. The triple rather than "linux"/"macos" because it is
+          # what rustc calls the thing, and a user who downloads one by hand can check it.
+          cp "$src" "dist/identra-${{ matrix.target || 'x86_64-unknown-linux-gnu' }}"
+      - name: Attach the CLI to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/identra-*
+          draft: true
+          tag_name: ${{ github.ref_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # Keep the bundles on the run itself as well. A draft release is the download people get; this
       # is what I look at when a build is fine and a tag is not, and it is the only artifact a
       # workflow_dispatch produces at all.
@@ -161,6 +185,7 @@ jobs:
             ${{ matrix.bundles }}/deb/*.deb
             ${{ matrix.bundles }}/rpm/*.rpm
             ${{ matrix.bundles }}/dmg/*.dmg
+            dist/identra-*
           # error, not warn. Each leg now looks only where its own bundles land, so finding nothing
           # means this OS built nothing, which is exactly the failure that shipped a green run with
           # no Mac download attached to it. Never let that be a warning again.
