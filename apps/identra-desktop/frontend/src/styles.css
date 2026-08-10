@@ -1972,6 +1972,36 @@ body {
   color: var(--text);
   cursor: help;
 }
+/* The arriving state. It is a swell rather than a flash: a flash reads as an alert, and this is
+   good news about a thing that just worked. The accent fills the whole tile for the moment it is
+   news, then drains back to the left rule it wears the rest of the time.
+
+   Motion is the point here and it is still optional. Someone who has asked their system for less
+   of it gets the same words and the same colour, held for the same eight seconds, without the
+   movement — the evidence is in the sentence, and the animation only draws the eye to it. */
+@keyframes identra-handshake-arrive {
+  from {
+    background: var(--yaru-orange);
+    color: #fff;
+    transform: translateX(-2px);
+  }
+  to {
+    background: var(--header);
+    color: var(--text);
+    transform: none;
+  }
+}
+.identra-side__handshake[data-arriving] {
+  border-left-width: 3px;
+  animation: identra-handshake-arrive 2.4s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .identra-side__handshake[data-arriving] {
+    animation: none;
+    background: var(--header);
+    border-left-width: 3px;
+  }
+}
 .identra-side__handshake-when {
   display: block;
   font-family: var(--mono);
@@ -2411,6 +2441,74 @@ body {
 }
 .identra-changes__binary {
   flex: none;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* ── the shape of what the project knows ──────────────────────────────────── */
+
+/* Above the memory list, and small. The list is what people came for; this answers the one
+   question the list cannot ("what did we used to think"), and it earns a strip rather than a
+   screen. Deliberately not a node-link diagram: an edge between two agents is a permission in
+   this product, and the shape has to stay unambiguous. */
+.identra-memgraph {
+  margin: 0 var(--s3) var(--s2);
+  padding: var(--s2);
+  background: var(--header);
+  border-left: 2px solid var(--yaru-orange);
+}
+.identra-memgraph__caption {
+  margin: 0 0 var(--s2);
+  font-size: 11px;
+  color: var(--muted);
+}
+.identra-memgraph__lanes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.identra-memgraph__lane {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.identra-memgraph__source {
+  flex: 0 0 42%;
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.identra-memgraph__dots {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.identra-memgraph__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  cursor: help;
+}
+.identra-memgraph__dot:focus-visible {
+  outline: 2px solid var(--yaru-orange);
+  outline-offset: 2px;
+}
+/* A revised fact is hollow: it is still held and still sent, so it is still here, but the project
+   has said something later that disagrees with it. Shape as well as colour, because colour alone
+   is not a distinction everyone can see. */
+.identra-memgraph__dot[data-revised] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--yaru-orange);
+}
+.identra-memgraph__more {
   font-family: var(--mono);
   font-size: 10px;
   color: var(--muted);

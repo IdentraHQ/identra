@@ -1,4 +1,9 @@
-//! The context bus between agent nodes.
+//! The context bus between agent nodes, and the project memory any single agent can reach.
+//!
+//! Those are two different jobs and they answer to different rules. The bus is about other agents:
+//! who your peers are, what they just did, what you want to tell them. Memory is about the project
+//! itself, and it is useful to one agent working alone — which is why it is the half that is
+//! offered over [`stdio`], where there are no peers to have.
 //!
 //! The connection is the authorization. Two nodes share nothing unless an [`Edge`] joins them: no
 //! edge means no peer listing, no context read, no message. Every tool here re-checks the current
@@ -17,7 +22,10 @@
 
 pub mod config;
 pub mod inbox;
+pub mod mirror;
+pub mod reader;
 pub mod server;
+pub mod stdio;
 pub mod tasks;
 
 use std::path::{Path, PathBuf};

@@ -1361,6 +1361,13 @@ export default function App() {
 //
 // The most recent one rather than a list. This is a glance that answers "did the thing happen",
 // and a column of counts is a thing to study. The full list is one hover away.
+// How long the arriving state holds before the line settles into the receipt.
+//
+// Long enough to be seen by someone whose eyes were on the terminal when it fired, short enough
+// that it is not still claiming to be news while they read the agent's reply. This is the only
+// moment in the product where the mechanism is visible as it happens rather than after it.
+const HANDSHAKE_FRESH_MS = 8000;
+
 function HandshakeLine({
   handshakes,
   nodes,
@@ -1369,8 +1376,32 @@ function HandshakeLine({
   nodes: CanvasNode[];
 }) {
   const now = Math.floor(Date.now() / 1000);
+  // A receipt says the thing already happened. Nobody watches a receipt appear, and this is the
+  // one event in Identra worth watching: an agent opens, and before it has read a line of code it
+  // already holds what the project decided. Everything else the shell shows is a consequence of
+  // that, and until this landed there was no instant a person could point at and say "there".
+  //
+  // Keyed on the id and the timestamp together, so a reconnect of the same agent is a new arrival
+  // — which it is, and which is exactly the case someone is looking at when they are checking
+  // whether this works.
+  const [fresh, setFresh] = useState<string | null>(null);
+  const seen = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const [id, h] of Object.entries(handshakes)) {
+      const key = `${id}:${h.at}`;
+      if (seen.current.has(key)) continue;
+      seen.current.add(key);
+      setFresh(key);
+    }
+  }, [handshakes]);
+  useEffect(() => {
+    if (fresh === null) return;
+    const t = window.setTimeout(() => setFresh(null), HANDSHAKE_FRESH_MS);
+    return () => window.clearTimeout(t);
+  }, [fresh]);
   const named = Object.entries(handshakes)
     .map(([id, h]) => ({
+      id,
       // A handshake from an agent that has since been closed still counts as evidence, so it keeps
       // its place with whatever name is left rather than being dropped for lack of a tab.
       name: nodes.find((n) => n.id === id)?.title ?? "an agent",
@@ -1379,9 +1410,18 @@ function HandshakeLine({
     .sort((a, b) => b.at - a.at);
   const last = named[0];
   if (last === undefined) return null;
+  // The event is only the event while it is the newest one. An older handshake re-sorting to the
+  // top would otherwise inherit an arrival that was not its own.
+  const arriving =
+    fresh !== null && fresh === `${last.id}:${last.at}` && last.facts > 0;
   return (
     <div
       className="identra-side__handshake"
+      data-arriving={arriving ? true : undefined}
+      /* Announced when it fires, not merely drawn, because the whole point is that it is an event.
+         Polite rather than assertive: it must not cut across what the agent is saying. */
+      role={arriving ? "status" : undefined}
+      aria-live={arriving ? "polite" : undefined}
       title={named
         .map(
           (h) => `${h.name}: sent ${h.facts} fact${h.facts === 1 ? "" : "s"}`,
@@ -1392,7 +1432,11 @@ function HandshakeLine({
           "has not connected" look identical to a person, and only one of them means this works. */}
       {last.facts === 0
         ? `Sent no facts to ${last.name} — nothing learned here yet`
-        : `Sent ${last.facts} fact${last.facts === 1 ? "" : "s"} to ${last.name}`}
+        : arriving
+          ? `${last.name} just opened already knowing ${last.facts} thing${
+              last.facts === 1 ? "" : "s"
+            } about this project`
+          : `Sent ${last.facts} fact${last.facts === 1 ? "" : "s"} to ${last.name}`}
       <span className="identra-side__handshake-when">{ago(last.at, now)}</span>
     </div>
   );
