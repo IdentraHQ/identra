@@ -105,21 +105,71 @@ pub trait Embedder: Send + Sync {
 
 /// Pull the durable facts out of a raw blob of session text. The default ([`Verbatim`]) keeps the
 /// whole trimmed blob as one fact; a model backed impl returns several distilled facts.
+///
+/// Fallible on purpose. An extractor backed by the user's own agent CLI can be missing, logged
+/// out, rate limited or simply unwilling, and every one of those has to reach the surface as
+/// itself. An extractor that returned `Vec<String>` could only say "no facts", which is the one
+/// answer that also means "this project is new" — the two are indistinguishable to a person, and
+/// only one of them means the thing works.
 pub trait Extractor: Send + Sync {
-    fn extract(&self, text: &str) -> Vec<String>;
+    fn extract(&self, text: &str) -> Result<Vec<String>, ExtractError>;
 }
+
+/// Why an extraction attempt produced no facts.
+///
+/// Kinds rather than a message, because `identra doctor` branches on this to tell someone what to
+/// do about it, and matching on message text breaks the day anyone rewords a string. The variants
+/// name failures of *an* extraction engine, not of any particular CLI: this crate stays free of
+/// process spawning, and the agent backed implementation lives in `identra-core`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtractError {
+    /// The engine is not installed. Carries what to install.
+    Unavailable(String),
+    /// Installed, but not logged in. Carries how to log in.
+    Unauthenticated(String),
+    /// Over quota or asked to slow down. Retrying later is correct; the archive is resumable.
+    RateLimited,
+    /// Took longer than the caller was willing to wait.
+    Timeout,
+    /// The engine declined to answer.
+    Refused,
+    /// It answered, but not with facts. Carries a short excerpt for the log.
+    BadOutput(String),
+    /// The engine's own plumbing failed — spawn, pipe, encoding.
+    Io(String),
+}
+
+impl fmt::Display for ExtractError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExtractError::Unavailable(what) => write!(f, "extraction engine not found: {what}"),
+            ExtractError::Unauthenticated(how) => {
+                write!(f, "extraction engine not signed in: {how}")
+            }
+            ExtractError::RateLimited => write!(f, "extraction engine rate limited"),
+            ExtractError::Timeout => write!(f, "extraction timed out"),
+            ExtractError::Refused => write!(f, "extraction engine declined"),
+            ExtractError::BadOutput(excerpt) => {
+                write!(f, "extraction returned prose, not facts: {excerpt}")
+            }
+            ExtractError::Io(e) => write!(f, "extraction failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ExtractError {}
 
 /// The no model extractor: the trimmed text is one fact, empty text is nothing.
 pub struct Verbatim;
 
 impl Extractor for Verbatim {
-    fn extract(&self, text: &str) -> Vec<String> {
+    fn extract(&self, text: &str) -> Result<Vec<String>, ExtractError> {
         let t = text.trim();
-        if t.is_empty() {
+        Ok(if t.is_empty() {
             vec![]
         } else {
             vec![t.to_string()]
-        }
+        })
     }
 }
 
@@ -130,6 +180,9 @@ pub enum Error {
     /// so this is a downgrade to report and not a reason to fail a caller who only wanted to write
     /// a memory down.
     Model(String),
+    /// The extractor could not produce facts from the text it was given. Distinct from "it found
+    /// none": nothing is written, and the caller must say so rather than show an empty store.
+    Extract(ExtractError),
 }
 
 impl From<rusqlite::Error> for Error {
@@ -138,11 +191,18 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
+impl From<ExtractError> for Error {
+    fn from(e: ExtractError) -> Self {
+        Error::Extract(e)
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Db(e) => write!(f, "db error: {e}"),
             Error::Model(e) => write!(f, "embedding model unavailable: {e}"),
+            Error::Extract(e) => write!(f, "{e}"),
         }
     }
 }
@@ -236,9 +296,24 @@ impl Store {
     /// Extract facts from `text`, store the ones not already held for this `(user, agent)`, and
     /// return only the newly stored memories. Re learning a known fact is a silent no op.
     pub fn add(&self, scope: &Scope, text: &str) -> Result<Vec<Memory>, Error> {
-        let now = unix_now();
+        self.add_at(scope, text, unix_now())
+    }
+
+    /// [`add`](Store::add), but the caller says when the facts were learned.
+    ///
+    /// Ingesting history needs this. A transcript from March read today is not a fact learned
+    /// today, and everything downstream reads the store newest first: the connect block picks the
+    /// twenty most recent, supersession calls the later reading of a figure the current one. Stamp
+    /// an import with `now` and every session gets the same birthday, so "newest" quietly degrades
+    /// into "whatever the importer happened to write last" — which is the opposite of the truth
+    /// exactly when the store is most full. The transcript knows its own date; carry it here.
+    ///
+    /// `created_at` and `updated_at` are both set from `at`, so a re-import writes the same row it
+    /// wrote before rather than a second one.
+    pub fn add_at(&self, scope: &Scope, text: &str, at: i64) -> Result<Vec<Memory>, Error> {
+        let now = at;
         let mut stored = Vec::new();
-        for fact in self.extractor.extract(text) {
+        for fact in self.extractor.extract(text)? {
             let embedding = self.embedder.as_ref().map(|e| pack(&e.embed(&fact)));
             // Dedup is UNIQUE(user, agent, content) plus INSERT OR IGNORE. run_id is left out of
             // the key on purpose, so the same fact learned in a new run does not duplicate, which
@@ -316,7 +391,12 @@ impl Store {
     /// needs a question; this answers "what has been learned here", which is what someone reading
     /// over their agents' shoulder actually wants, and there is no query to ask.
     pub fn recent(&self, filter: &Filter, limit: usize) -> Result<Vec<Memory>, Error> {
-        let mut rows = self.scoped_rows(filter)?;
+        // Ordered and capped in SQL, not in Rust. This runs on every `initialize` — every session
+        // start — and the Rust version loaded every row in scope, each dragging an embedding BLOB
+        // behind it, to keep twenty. Free at a few dozen facts, which is all this store has ever
+        // held; once a transcript import puts thousands in it, session startup slows down in
+        // proportion to how useful the memory has become. `memories_recent` covers the ordering.
+        //
         // Id breaks the tie, and it is not a tidiness fix. `created_at` is unix seconds, so two
         // facts recorded in the same second sort equal and come back in whatever order the scan
         // produced. Everything downstream reads this list as "newest first" and acts on it:
@@ -325,8 +405,78 @@ impl Store {
         // the pair arrives reversed — an agent is told the old timeout is the new one — and it
         // happens exactly when two facts land together, which is what one extraction pass over one
         // session does.
-        rows.sort_by_key(|r| (std::cmp::Reverse(r.created_at), std::cmp::Reverse(r.id)));
-        Ok(rows.into_iter().take(limit).map(Row::into_memory).collect())
+        let sql = SELECT_COLS.replace(
+            "{where}",
+            "(?1 IS NULL OR user_id = ?1)
+               AND (?2 IS NULL OR agent_id = ?2)
+               AND (?3 IS NULL OR run_id = ?3)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?4",
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    filter.user_id,
+                    filter.agent_id,
+                    filter.run_id,
+                    // Saturating, not `as`. A caller asking for "everything" naturally reaches for
+                    // `usize::MAX`, which `as i64` turns into -1 — and SQLite reads a negative
+                    // LIMIT as no limit, so the wrong thing worked by coincidence. It would stop
+                    // working the day anyone made the cast checked, and the failure would be a
+                    // silently empty result.
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
+                Row::from_sql,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().map(Row::into_memory).collect())
+    }
+
+    /// Note that a past session has been read, and how it went. Overwrites an earlier attempt, so
+    /// a session that failed on a rate limit and succeeded on the retry ends up recorded as fine.
+    pub fn mark_ingested(
+        &self,
+        source: &str,
+        session_id: &str,
+        facts: usize,
+        note: Option<&str>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO ingested (source, session_id, at, facts, note) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(source, session_id) DO UPDATE SET at = ?3, facts = ?4, note = ?5",
+            params![source, session_id, unix_now(), facts as i64, note],
+        )?;
+        Ok(())
+    }
+
+    /// The session ids already read for `source`.
+    pub fn ingested(&self, source: &str) -> Result<Vec<String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT session_id FROM ingested WHERE source = ?1")?;
+        let ids = stmt
+            .query_map([source], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
+    /// How the reading of `source` is going: sessions read, facts found, sessions that failed.
+    /// This is what tells someone the difference between "memory is thin" and "memory is broken".
+    pub fn ingest_progress(&self, source: &str) -> Result<(usize, usize, usize), Error> {
+        let row = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(facts), 0), COUNT(note)
+             FROM ingested WHERE source = ?1",
+            [source],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        Ok((row.0 as usize, row.1 as usize, row.2 as usize))
     }
 
     /// Fetch one memory by id.
@@ -498,6 +648,24 @@ CREATE TABLE IF NOT EXISTS memories (
     updated_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS memories_dedup ON memories(user_id, agent_id, content);
+-- What `recent` orders by, in the order it orders by. Every session start runs that query, and
+-- after a transcript import there are thousands of rows in scope rather than dozens.
+CREATE INDEX IF NOT EXISTS memories_recent
+    ON memories(user_id, agent_id, created_at DESC, id DESC);
+
+-- Which past sessions have already been read, so an archive drains once instead of every launch.
+-- A row exists whether the session yielded facts, yielded none, or failed: 'nothing durable in
+-- that session' and 'never looked at that session' are different states, and re-reading the first
+-- kind forever would spend the user's own agent quota on the same empty answer.
+CREATE TABLE IF NOT EXISTS ingested (
+    source     TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    at         INTEGER NOT NULL,
+    facts      INTEGER NOT NULL,
+    -- The failure kind, when there was one. `doctor` counts these; NULL means it simply worked.
+    note       TEXT,
+    PRIMARY KEY (source, session_id)
+);
 
 CREATE TABLE IF NOT EXISTS history (
     id         INTEGER PRIMARY KEY,
@@ -787,6 +955,56 @@ mod recent_order_tests {
             .map(|m| m.content)
             .collect();
         assert_eq!(facts[0], "The request timeout is 60s", "{facts:?}");
+    }
+
+    /// Imported history sorts by when it happened, not by when it was imported.
+    ///
+    /// Reading an archive walks files in whatever order the directory hands them over. Stamp them
+    /// all with `now` and the newest twenty facts are whichever sessions the reader finished last,
+    /// which is nothing at all to do with the project. The oldest session is written last here on
+    /// purpose: insert order and truth disagree, and truth has to win.
+    #[test]
+    fn imported_facts_sort_by_session_date_not_by_import_order() {
+        let store = Store::open_in_memory().unwrap();
+        let scope = Scope {
+            user_id: "proj".into(),
+            agent_id: "a".into(),
+            run_id: "r".into(),
+        };
+        store.add_at(&scope, "middle", 2_000).unwrap();
+        store.add_at(&scope, "newest", 3_000).unwrap();
+        store.add_at(&scope, "oldest", 1_000).unwrap();
+
+        let facts: Vec<String> = store
+            .recent(&Filter::default(), 10)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(facts, vec!["newest", "middle", "oldest"], "{facts:?}");
+    }
+
+    /// The cap is the SQL `LIMIT`, and it takes from the front of the order rather than the scan.
+    #[test]
+    fn the_limit_keeps_the_newest_not_the_first_scanned() {
+        let store = Store::open_in_memory().unwrap();
+        let scope = Scope {
+            user_id: "proj".into(),
+            agent_id: "a".into(),
+            run_id: "r".into(),
+        };
+        for i in 0..10 {
+            store
+                .add_at(&scope, &format!("fact {i}"), 1_000 + i)
+                .unwrap();
+        }
+        let facts: Vec<String> = store
+            .recent(&Filter::default(), 2)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(facts, vec!["fact 9", "fact 8"], "{facts:?}");
     }
 }
 
